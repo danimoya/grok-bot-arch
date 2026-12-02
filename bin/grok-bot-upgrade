@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# Full Grok Bot upgrade procedure: check feed -> download/build newest package -> install -> verify.
+# Run directly in a terminal, or via the keybinding (SUPER + CTRL + G) which opens one.
+set -uo pipefail
+
+SCRIPT_DIR=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
+if [[ -n ${GROK_BOT_ARCH_DIR:-} ]]; then
+  UPDATER="$GROK_BOT_ARCH_DIR/bin/grok-bot-update"
+elif [[ -x "$SCRIPT_DIR/grok-bot-update" ]]; then
+  UPDATER="$SCRIPT_DIR/grok-bot-update"
+else
+  UPDATER="$HOME/Projects/grok-bot-arch/bin/grok-bot-update"
+fi
+
+if [[ "${1:-}" != "--inner" && ! -t 1 ]]; then
+  exec xdg-terminal-exec --title="Grok Bot upgrade" -e "$0" --inner
+fi
+
+pause() { read -rp $'\nPress Enter to close...' _ || true; }
+trap pause EXIT
+
+[[ -x $UPDATER ]] || { echo "Updater not found: $UPDATER"; exit 1; }
+
+echo "== 1/5 Installed version"
+inst=$(pacman -Q grok-bot 2>/dev/null | awk '{print $2}' || true)
+echo "${inst:-grok-bot not installed}"
+
+echo
+echo "== 2/5 Official release feed"
+feed_json=""
+feed_ver=""
+if feed_json=$(python3 -I "$UPDATER" --check); then
+  echo "$feed_json"
+  feed_ver=$(printf '%s\n' "$feed_json" | python3 -I -c 'import json, sys; print(json.load(sys.stdin).get("version", ""))')
+else
+  echo "(feed check failed; continuing with local packages only)"
+fi
+
+echo
+echo "== 3/5 Available update"
+built=""
+built_v=""
+for f in "$HOME"/Downloads/grok-bot-arch/*/grok-bot-*-x86_64.pkg.tar.zst; do
+  [[ -f $f ]] || continue
+  v=$(basename "$f" | sed -E 's/^grok-bot-(.*)-x86_64\.pkg\.tar\.zst$/\1/')
+  if [[ -z $inst ]] || (( $(vercmp "$v" "$inst") > 0 )); then
+    if [[ -z $built ]] || (( $(vercmp "$v" "$built_v") > 0 )); then
+      built=$f
+      built_v=$v
+    fi
+  fi
+done
+
+local_pkg=""
+local_ver=""
+while IFS= read -r candidate; do
+  [[ -f $candidate ]] || continue
+  local_pkg=$candidate
+  if [[ $(basename "$candidate") =~ ^grok-bot[-_]([0-9]+\.[0-9]+\.[0-9]+) ]]; then
+    local_ver="${BASH_REMATCH[1]}-1"
+  fi
+  break
+done < <(ls -t "$HOME"/Downloads/grok-bot*.rpm "$HOME"/Downloads/grok-bot*.deb 2>/dev/null || true)
+
+mode=""
+if [[ -n $built ]] && [[ -z $feed_ver || $(vercmp "$built_v" "${feed_ver}-1") -ge 0 ]]; then
+  mode="install-built"
+  echo "Ready to install already-built package: $built ($built_v)"
+elif [[ -n $local_pkg && -n $local_ver ]] && { [[ -z $inst ]] || (( $(vercmp "$local_ver" "$inst") > 0 )); } && { [[ -z $feed_ver ]] || (( $(vercmp "$local_ver" "${feed_ver}-1") >= 0 )); }; then
+  mode="install-local"
+  echo "Ready to build and install local download: $local_pkg"
+elif [[ -n $feed_ver ]] && { [[ -z $inst ]] || (( $(vercmp "${feed_ver}-1" "$inst") > 0 )); }; then
+  mode="download-and-install"
+  echo "Newest local download: ${local_pkg:-none}"
+  echo "Newer upstream release available: $feed_ver"
+elif [[ -z $inst && -z $feed_ver && -n $local_pkg ]]; then
+  mode="install-local"
+  echo "Ready to build and install local download: $local_pkg"
+elif [[ -n $inst && -n $feed_ver ]]; then
+  echo "Grok Bot is already up to date (installed: $inst, feed: $feed_ver)."
+  exit 0
+else
+  echo "No newer Grok Bot version found locally or from the official feed."
+  exit 1
+fi
+
+read -rp $'\nProceed with upgrade? [y/N] ' ans
+[[ $ans =~ ^[Yy]$ ]] || { echo "Aborted."; exit 0; }
+
+echo
+echo "== 4/5 Build + install (sudo prompt for pacman only)"
+case "$mode" in
+  install-built)
+    sudo pacman -U "$built" || { echo "Install failed."; exit 1; }
+    ;;
+  install-local)
+    python3 -I "$UPDATER" "$local_pkg" --install || { echo "Update failed."; exit 1; }
+    ;;
+  download-and-install)
+    python3 -I "$UPDATER" --download --install || { echo "Update failed."; exit 1; }
+    ;;
+esac
+
+echo
+echo "== 5/5 Verify"
+pacman -Q grok-bot
+pacman -Qk grok-bot
+echo
+echo "Restart Grok Bot to use the new version."

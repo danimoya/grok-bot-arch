@@ -13,12 +13,14 @@ import struct
 import subprocess
 import sys
 import tempfile
+from urllib.parse import urlparse
 import urllib.request
 
-VERSION = '0.1.0'
+VERSION = '0.2.0'
 DEPENDENCIES = ('gtk3 libnotify nss libxss libxtst xdg-utils at-spi2-core '
                 'util-linux-libs libsecret alsa-lib mesa libxkbcommon libdrm').split()
 FEED = 'https://api2.cursor.sh/updates/api/download/stable/linux-x64/sand'
+ALLOWED_DOWNLOAD_HOSTS = ('downloads.cursor.com',)
 
 
 def run(*args, **kwargs):
@@ -137,6 +139,83 @@ def installed_version() -> str | None:
     return result.stdout.split()[1] if result.returncode == 0 else None
 
 
+def is_newer(candidate_pkgver: str, installed: str | None) -> bool:
+    if not installed:
+        return True
+    return int(run('vercmp', candidate_pkgver, installed, capture_output=True, text=True).stdout) > 0
+
+
+def open_url(url: str, timeout: int):
+    request = urllib.request.Request(url, headers={'User-Agent': f'grok-bot-arch/{VERSION}'})
+    return urllib.request.urlopen(request, timeout=timeout)
+
+
+def fetch_feed(feed_url: str = FEED) -> dict:
+    with open_url(feed_url, timeout=20) as response:
+        release = json.load(response)
+    version = release.get('version')
+    if not isinstance(version, str) or not re.fullmatch(r'\d+\.\d+\.\d+', version):
+        raise ValueError(f'Invalid version in release feed: {version!r}')
+    return release
+
+
+def validate_download_url(url: object, pkg_format: str) -> tuple[str, str]:
+    if not isinstance(url, str) or not url:
+        raise ValueError(f'Missing {pkg_format}Url in release feed')
+    parsed = urlparse(url)
+    host = (parsed.hostname or '').lower()
+    if parsed.scheme != 'https' or host not in ALLOWED_DOWNLOAD_HOSTS:
+        raise ValueError(f'Untrusted download URL: {url!r}')
+    filename = PurePosixPath(parsed.path).name
+    if not re.fullmatch(rf'grok-bot[A-Za-z0-9_.+-]+\.{re.escape(pkg_format)}', filename):
+        raise ValueError(f'Unexpected download filename in feed: {filename!r}')
+    return url, filename
+
+
+def download_release(downloads: Path, release: dict, pkg_format: str = 'rpm') -> Path:
+    url, filename = validate_download_url(release.get(f'{pkg_format}Url'), pkg_format)
+    downloads = downloads.expanduser().resolve()
+    downloads.mkdir(parents=True, exist_ok=True)
+    target = downloads / filename
+    if target.is_file() and target.stat().st_size > 0:
+        print(f'Using existing download: {target}', flush=True)
+        return target
+    part = downloads / f'.{filename}.part.{os.getpid()}'
+    print(f'Downloading {url} -> {target}', flush=True)
+    try:
+        with open_url(url, timeout=120) as response:
+            final_url = response.geturl()
+            final_parsed = urlparse(final_url)
+            final_host = (final_parsed.hostname or '').lower()
+            if final_parsed.scheme != 'https' or final_host not in ALLOWED_DOWNLOAD_HOSTS:
+                raise ValueError(f'Untrusted redirect URL: {final_url!r}')
+            expected = response.headers.get('Content-Length')
+            expected_len = int(expected) if expected and expected.isdigit() else None
+            received = 0
+            tty = sys.stdout.isatty()
+            with part.open('wb') as out:
+                while chunk := response.read(1024 * 1024):
+                    out.write(chunk)
+                    received += len(chunk)
+                    if tty:
+                        if expected_len:
+                            pct = received * 100 // expected_len
+                            print(f'\r  {received // (1024 * 1024)} / {expected_len // (1024 * 1024)} MiB ({pct}%)', end='', flush=True)
+                        else:
+                            print(f'\r  {received // (1024 * 1024)} MiB', end='', flush=True)
+            if tty and received:
+                print(flush=True)
+            if expected_len is not None and received != expected_len:
+                raise ValueError(f'Incomplete download: got {received} of {expected_len} bytes')
+            if received == 0:
+                raise ValueError('Downloaded file is empty')
+        os.replace(part, target)
+    except Exception:
+        part.unlink(missing_ok=True)
+        raise
+    return target
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('package', nargs='?', type=Path, help='RPM or DEB; default: newest in Downloads')
@@ -144,13 +223,16 @@ def main() -> int:
     parser.add_argument('--output', type=Path, help='output directory; default: Downloads/grok-bot-arch/VERSION')
     parser.add_argument('--install', action='store_true', help='install the built package using sudo or pkexec')
     parser.add_argument('--check', action='store_true', help='print current official release feed; no download or install')
+    parser.add_argument('--download', action='store_true', help='download latest official release if newer than installed')
+    parser.add_argument('--format', choices=('rpm', 'deb'), default='rpm', help='upstream format for --download (default: rpm)')
     parser.add_argument('--version', action='version', version=VERSION)
     args = parser.parse_args()
     if args.check:
-        with urllib.request.urlopen(FEED, timeout=20) as response:
-            release = json.load(response)
+        release = fetch_feed()
         print(json.dumps({k: release.get(k) for k in ('version', 'rpmUrl', 'debUrl')}, indent=2))
         return 0
+    if args.download and args.package is not None:
+        raise ValueError('Cannot specify a local package file together with --download')
     if os.geteuid() == 0:
         raise ValueError('Run as your normal user; only pacman installation needs administrator access')
     if platform.machine() != 'x86_64':
@@ -158,7 +240,16 @@ def main() -> int:
     for tool in ('bsdtar', 'makepkg', 'pacman', 'vercmp', 'fakeroot'):
         if not shutil.which(tool):
             raise ValueError(f'Missing dependency: {tool}. On Arch install base-devel and libarchive.')
-    source = (args.package or choose_source(args.downloads)).expanduser().resolve(strict=True)
+    if args.download:
+        release = fetch_feed()
+        feed_version = release['version']
+        old = installed_version()
+        if not is_newer(f'{feed_version}-1', old):
+            print(f'Already up to date: installed {old}; official feed is {feed_version}.')
+            return 0
+        source = download_release(args.downloads, release, args.format)
+    else:
+        source = (args.package or choose_source(args.downloads)).expanduser().resolve(strict=True)
     if source.suffix not in ('.rpm', '.deb') or not re.fullmatch(r'grok-bot[A-Za-z0-9_.+-]*', source.name):
         raise ValueError('Expected a Grok Bot .rpm or .deb with a conventional filename')
     with tempfile.TemporaryDirectory(prefix='grok-bot-arch-') as scratch:
@@ -173,10 +264,8 @@ def main() -> int:
         extract_payload(staged_source, stage)
         version = inspect_payload(stage)
         old = installed_version()
-        if old:
-            comparison = int(run('vercmp', version + '-1', old, capture_output=True, text=True).stdout)
-            if comparison <= 0:
-                raise ValueError(f'Installed {old}; input {version}-1 is not newer. No changes made.')
+        if not is_newer(version + '-1', old):
+            raise ValueError(f'Installed {old}; input {version}-1 is not newer. No changes made.')
         print(f'Source: {source}\nSHA-256: {checksum}\nVersion: {old or "not installed"} → {version}-1', flush=True)
         (work / 'PKGBUILD').write_text(pkgbuild(version, source.name, checksum, source.suffix == '.deb'))
         run('makepkg', '--noconfirm', cwd=work)

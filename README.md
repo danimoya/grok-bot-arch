@@ -26,13 +26,13 @@ cd grok-bot-arch
 less bin/grok-bot-update
 ```
 
-Download the **Linux x64 RPM or DEB** from the [official download page](https://cursor.com/download/bot). Then build and install:
+Download the **Linux x64 RPM or DEB** from the [official download page](https://cursor.com/download/bot), or fetch the latest upstream release directly with `--download`. Then build and install:
 
 ```bash
-python3 bin/grok-bot-update --install
+python3 bin/grok-bot-update --download --install
 ```
 
-The default chooses the newest completed `grok-bot*.rpm` or `.deb` in `~/Downloads` by modification time. To choose a specific download:
+The default without `--download` chooses the newest completed `grok-bot*.rpm` or `.deb` in `~/Downloads` by modification time. To choose a specific download:
 
 ```bash
 python3 bin/grok-bot-update ~/Downloads/grok-bot-0.75.3-1.x86_64.rpm --install
@@ -40,12 +40,16 @@ python3 bin/grok-bot-update ~/Downloads/grok-bot-0.75.3-1.x86_64.rpm --install
 
 Run as your normal user. Only the final pacman operation requests administrator access and transaction confirmation. Restart Grok Bot after upgrading.
 
+For an interactive Omarchy terminal wrapper (usable directly or from a desktop menu / Hyprland keybinding), see `bin/grok-bot-upgrade`.
+
 ## Options
 
 | Command | Result |
 | --- | --- |
 | `python3 bin/grok-bot-update` | Build from the latest local download; no installation |
 | `python3 bin/grok-bot-update --install` | Build, then offer installation through pacman |
+| `python3 bin/grok-bot-update --download` | Download latest official release into `~/Downloads` (if newer than installed) and build |
+| `python3 bin/grok-bot-update --download --install` | Download latest official release, build, and install through pacman |
 | `python3 bin/grok-bot-update --check` | Read the official current-version feed; no app download or installation |
 | `python3 bin/grok-bot-update FILE --output ~/my-build` | Save build output to a fresh directory |
 

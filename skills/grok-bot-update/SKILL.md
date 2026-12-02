@@ -9,6 +9,7 @@ Use the repository's `bin/grok-bot-update` helper as a normal user. Locate the r
 
 - Read `pacman -Qi grok-bot` and inspect completed `grok-bot*.rpm` or `.deb` downloads. Honor the user's chosen file or download date. Exclude `.part` files and previously repacked Arch packages.
 - Run `python3 bin/grok-bot-update /absolute/path/to/download.rpm` to build only. With no path, it selects the newest completed RPM or DEB by modification time in `~/Downloads`.
+- Pass `--download` to fetch the latest official upstream RPM (or `--format deb` for DEB) from the official feed into `~/Downloads` when newer than the installed package, enforcing `https://` on `downloads.cursor.com` and atomic `.part` writes.
 - The helper snapshots the input, rejects unsafe archive paths, reads the version from the bundled ASAR, verifies x86_64 ELF architecture, refuses an equal or older version, hashes the source, builds with makepkg, and saves the Arch package, PKGBUILD, and build-info.json under `~/Downloads/grok-bot-arch/VERSION/`. An existing output requires a fresh `--output` directory.
 - When the user requests installation or upgrade, add `--install`. Only the pacman step uses sudo/pkexec. Observe the execution environment's approval rules; do not bypass failed authentication.
 - Use `--check` only when current upstream release information is needed. It reads the official release feed and does not download or install anything.

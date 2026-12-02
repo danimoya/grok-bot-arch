@@ -8,6 +8,7 @@ import struct
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
 
 path = Path(__file__).resolve().parents[1] / 'bin/grok-bot-update'
 loader = importlib.machinery.SourceFileLoader('updater', str(path))
@@ -80,6 +81,57 @@ class UpdaterTests(unittest.TestCase):
             target.write_bytes(b'bad')
             with self.assertRaises(ValueError):
                 updater.app_version(target)
+
+    def test_validate_download_url_enforces_https_host_and_filename(self):
+        good = 'https://downloads.cursor.com/grokbot/stable/abc/linux/x64/grok-bot-1.6.0-1.x86_64.rpm'
+        self.assertEqual(updater.validate_download_url(good, 'rpm'), (good, 'grok-bot-1.6.0-1.x86_64.rpm'))
+        for bad in (
+            'http://downloads.cursor.com/grokbot/grok-bot-1.6.0-1.x86_64.rpm',
+            'https://evil.example.com/grok-bot-1.6.0-1.x86_64.rpm',
+            'https://downloads.cursor.com/grokbot/other-app.rpm',
+            'https://downloads.cursor.com/grokbot/grok-bot-1.6.0-1.x86_64.deb',
+        ):
+            with self.assertRaises(ValueError):
+                updater.validate_download_url(bad, 'rpm')
+
+    def test_download_release_sends_user_agent_and_verifies_length(self):
+        url = 'https://downloads.cursor.com/grokbot/stable/abc/linux/x64/grok-bot-1.6.0-1.x86_64.rpm'
+        release = {'version': '1.6.0', 'rpmUrl': url}
+        payload = b'rpm-payload'
+
+        class FakeResponse(io.BytesIO):
+            def __init__(self, body: bytes, content_length: int):
+                super().__init__(body)
+                self.headers = {'Content-Length': str(content_length)}
+
+            def geturl(self):
+                return url
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                self.close()
+
+        seen_ua = []
+
+        def fake_urlopen(request, timeout=0):
+            seen_ua.append(request.get_header('User-agent'))
+            return FakeResponse(payload, len(payload))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            downloads = Path(tmp)
+            with mock.patch.object(updater.urllib.request, 'urlopen', side_effect=fake_urlopen):
+                target = updater.download_release(downloads, release, 'rpm')
+            self.assertEqual(target.read_bytes(), payload)
+            self.assertEqual(seen_ua, [f'grok-bot-arch/{updater.VERSION}'])
+
+            # Incomplete download cleans up .part and fails.
+            target.unlink()
+            with mock.patch.object(updater.urllib.request, 'urlopen', return_value=FakeResponse(b'short', 99)):
+                with self.assertRaisesRegex(ValueError, 'Incomplete download'):
+                    updater.download_release(downloads, release, 'rpm')
+            self.assertEqual(list(downloads.iterdir()), [])
 
 
 if __name__ == '__main__':
