@@ -19,6 +19,7 @@ PROJECTS = {
     'animated-screensaver': 'https://github.com/danimoya/omarchy-animated-screensaver/archive/refs/heads/main.zip',
     'watch-lock': 'https://github.com/danimoya/omarchy-watch-lock/archive/refs/heads/main.zip',
     'monitor-mirror': 'https://github.com/danimoya/omarchy-monitor-mirror/archive/refs/heads/main.zip',
+    'clipboard': 'https://github.com/danimoya/omarchy-clipboard/archive/refs/heads/main.zip',
 }
 SOURCES = {'direct', 'reddit', 'linkedin', 'discord', 'x', 'mastodon', 'devto', 'hn', 'github', 'newsletter'}
 
